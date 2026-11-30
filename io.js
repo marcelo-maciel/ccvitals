@@ -226,7 +226,7 @@ function lookupTask(sessionId, claudeDir) {
       try {
         const todos = JSON.parse(fs.readFileSync(path.join(todosDir, file.name), 'utf8'));
         const ip = todos.find(t => t.status === 'in_progress');
-        if (ip?.activeForm) return ` ${C.gray}| ${C.bold}${safeSlice(redact(ip.activeForm), 40)}${C.reset}`;
+        if (ip?.activeForm) return ` ${C.bold}${safeSlice(redact(ip.activeForm), 40)}${C.reset}`;
       } catch {}
     }
   } catch (e) { logError('todos', e); }

@@ -134,10 +134,10 @@ function _renderRl(rl, label, windowMs, apiAge, now, thresholds, agg) {
   if (used == null) return '';
   const stale = (resets && resets * 1000 < now) ||
     (!resets && apiAge != null && apiAge > windowMs);
-  if (stale) return ` ${C.gray}| ${C.soft}${label}:?${C.reset}`;
+  if (stale) return ` ${C.soft}${label}:?${C.reset}`;
   const p = Math.round(used);
   // Without a reset time there is no pace to judge, so the chip stays neutral and shows no delta.
-  if (!resets) return ` ${C.gray}| ${C.soft}${label}:${p}%${p >= 100 ? ' \u{1F4B8}' : ''}${C.reset}`;
+  if (!resets) return ` ${C.soft}${label}:${p}%${p >= 100 ? ' \u{1F4B8}' : ''}${C.reset}`;
   const resetMs = resets * 1000 - now;
   // Burn rate delta: tokens%_used - time%_elapsed. >0 = ahead of pace (burning fast).
   const elapsedPct = Math.max(0, Math.min(100, (1 - resetMs / windowMs) * 100));
@@ -145,7 +145,7 @@ function _renderRl(rl, label, windowMs, apiAge, now, thresholds, agg) {
   // Usage and delta share one pace color so the chip reads as a single signal.
   const c = colorByPace(delta, elapsedPct, thresholds.rateLimit);
   const sign = delta > 0 ? '+' : '';
-  let s = ` ${C.gray}| ${c}${label}:${p}%${p >= 100 ? ' \u{1F4B8}' : ''}${C.reset}`
+  let s = ` ${c}${label}:${p}%${p >= 100 ? ' \u{1F4B8}' : ''}${C.reset}`
     + `${c}(${sign}${delta}%)${C.reset}`;
   const mins = Math.max(0, Math.round(resetMs / 60000));
   if (mins > 0 && mins <= MAX_RL_RESET_MINUTES) {
@@ -255,7 +255,7 @@ function buildCacheStr(promptCache) {
   // Whole minutes, rounded up: the countdown only advances on statusLine `refreshInterval`
   // (60 s here), so seconds would sit frozen between renders.
   const mins = Math.ceil(remaining / 60000);
-  return ` ${C.gray}| cache ${cacheExpiryColor(remaining, promptCache.ttl)}${mins}m${C.reset}`;
+  return ` ${cacheExpiryColor(remaining, promptCache.ttl)}${mins}m${C.reset}`;
 }
 
 // Thresholds scale with the TTL so 1h and 5m windows turn at the same point of their life;
@@ -281,13 +281,13 @@ function buildTodoStr(lastTodos) {
   if (!Array.isArray(lastTodos) || lastTodos.length === 0) return '';
   const total = lastTodos.length;
   const done = lastTodos.filter(t => t?.status === 'completed').length;
-  if (done === total) return ` ${C.gray}| ${C.ok}▸ all done (${total}/${total})${C.reset}`;
+  if (done === total) return ` ${C.ok}▸ all done (${total}/${total})${C.reset}`;
   const active = lastTodos.find(t => t?.status === 'in_progress')
     || lastTodos.find(t => t?.status === 'pending');
   if (!active) return '';
   const label = redact(active.activeForm || active.content || '?');
   const trimmed = safeSlice(label, 30) + (label.length > 30 ? '…' : '');
-  return ` ${C.gray}| ${C.cyan}▸ ${trimmed} (${done}/${total})${C.reset}`;
+  return ` ${C.cyan}▸ ${trimmed} (${done}/${total})${C.reset}`;
 }
 
 function buildLine2(p) {

@@ -27,7 +27,7 @@ for (const [name, secs, ttl, text] of [
   ['1s mostra 1m', 1, '5m', '1m'],
 ]) {
   test(`contador: ${name}`, () => {
-    assert.strictEqual(strip(render(warm(at(secs), ttl))), ` | cache ${text}`);
+    assert.strictEqual(strip(render(warm(at(secs), ttl))), ` ${text}`);
   });
 }
 
@@ -44,7 +44,7 @@ for (const [name, secs, ttl, color] of [
   ['5m 30s danger', 30, '5m', C.danger],
 ]) {
   test(`cor: ${name}`, () => {
-    assert.ok(render(warm(at(secs), ttl)).includes(`cache ${color}`));
+    assert.ok(render(warm(at(secs), ttl)).startsWith(` ${color}`));
   });
 }
 
@@ -54,7 +54,7 @@ for (const [name, ttl] of [
 ]) {
   test(`ttl ${name} usa soft`, () => {
     const s = render(warm(at(60), ttl));
-    assert.ok(s.includes(`cache ${C.soft}1m`), JSON.stringify(s));
+    assert.ok(s.startsWith(` ${C.soft}1m`), JSON.stringify(s));
   });
 }
 
