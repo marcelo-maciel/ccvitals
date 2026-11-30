@@ -108,7 +108,7 @@ async function main(data) {
   // Prefer MAX(JSONL-derived, PreCompact-hook count) — protects the counter
   // against schema drift on either side; whichever observes more wins.
   const compactCount = Math.max(t.compactCount, readCompactCount(transcriptPath, sessionId, claudeDir));
-  const compactStr = compactCount > 0 ? ` ${C.gray}| ${C.orange}${compactCount}x compact${C.reset}` : '';
+  const compactStr = compactCount > 0 ? ` ${C.orange}${compactCount}x compact${C.reset}` : '';
   const cacheStr = buildCacheStr(data.prompt_cache);
   const todoStr = buildTodoStr(t.lastTodos);
   const errs = getErrors();

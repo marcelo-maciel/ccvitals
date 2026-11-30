@@ -43,7 +43,7 @@ try {
   if (sj.statusline?.accent && accentMap[sj.statusline.accent]) _accent = sj.statusline.accent;
 } catch {}
 C.accent = accentMap[_accent] || C.gray;
-const SEP = `${C.gray} | ${C.reset}`;
+const SEP = ' ';
 
 // ─── Effort levels ────────────────────────────────────────
 // Single source of truth for effort rendering. Add new CC efforts here.
