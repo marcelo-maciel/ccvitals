@@ -9,8 +9,8 @@ const AGENT_CRIT_SECS = 600;
 const AGENT_ZOMBIE_SECS = 1800;
 // Baseline observado do setup atual (system prompt + tools + skills + memória),
 // calibrado contra /context no cold start (39.9k = 7% em janela de 600k, medido
-// 2026-11-30 no repo da Renov; o piso varia alguns k por repo conforme o CLAUDE.md
-// do projeto, e 39.9k fica no meio da faixa observada). Usado
+// 2026-11-30, idêntico em ~/.claude e numa pasta sem CLAUDE.md de projeto). É o
+// piso global: um repo com CLAUDE.md próprio soma o tamanho dele por cima. Usado
 // só como estimativa de cold-start / fallback de post-compact, antes da primeira
 // usage real. O payload de stdin do CC não decompõe esse piso pré-mensagem: traz
 // só ocupação total (current_usage / used_percentage / remaining_percentage), e no
