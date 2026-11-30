@@ -8,13 +8,15 @@ const AGENT_WARN_SECS = 300;
 const AGENT_CRIT_SECS = 600;
 const AGENT_ZOMBIE_SECS = 1800;
 // Baseline observado do setup atual (system prompt + tools + skills + memória),
-// calibrado contra /context (~31.5k = 3.2% em janela de 1M, medido 2026-09-24). Usado
+// calibrado contra /context no cold start (39.9k = 7% em janela de 600k, medido
+// 2026-11-30 no repo da Renov; o piso varia alguns k por repo conforme o CLAUDE.md
+// do projeto, e 39.9k fica no meio da faixa observada). Usado
 // só como estimativa de cold-start / fallback de post-compact, antes da primeira
 // usage real. O payload de stdin do CC não decompõe esse piso pré-mensagem: traz
 // só ocupação total (current_usage / used_percentage / remaining_percentage), e no
 // cold start não há turn medida ainda. Não existe campo pra ler no lugar da
 // estimativa. Revisar se a carga de plugins/MCP/skills mudar bastante.
-const ESTIMATED_STARTING_TOKENS = 31500;
+const ESTIMATED_STARTING_TOKENS = 39900;
 const MAX_RL_RESET_MINUTES = 7 * 24 * 60;
 const FIVE_HOURS_MS = 5 * 3600000;
 // Prompt-cache TTLs Claude Code reports in stdin `prompt_cache.ttl`.
