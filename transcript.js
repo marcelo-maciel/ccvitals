@@ -21,23 +21,31 @@ function resultText(content) {
     : Array.isArray(content) ? content.filter(c => c?.type === 'text').map(c => c.text).join(' ') : '';
 }
 
-// A one-shot cron pins minute, hour, day and month ("12 14 1 12 *"), in local time; the next match
-// after its creation is the fire time. Anything else (a recurring or unpinned expression) gives null.
+// A one-shot cron pins minute and hour, in local time, and either day and month too ("12 14 1 12 *")
+// or neither ("3 9 * * *"); the next match after its creation is the fire time. Any other expression
+// falls back to a day after creation, the longest wait those two shapes allow.
+const DAY_MS = 24 * 60 * 60 * 1000;
 function oneShotAt(cron, createdMs) {
   const f = typeof cron === 'string' ? cron.trim().split(/\s+/) : [];
-  if (f.length !== 5 || !f.slice(0, 4).every(x => /^\d+$/.test(x))) return null;
-  const [mi, h, d, mo] = f.map(Number);
-  const year = new Date(createdMs).getFullYear();
-  let at = new Date(year, mo - 1, d, h, mi).getTime();
-  if (at < createdMs - 60 * 1000) at = new Date(year + 1, mo - 1, d, h, mi).getTime();
-  return at;
+  const num = (x) => /^\d+$/.test(x);
+  if (f.length !== 5 || !num(f[0]) || !num(f[1])) return createdMs + DAY_MS;
+  const [mi, h] = [Number(f[0]), Number(f[1])];
+  const c = new Date(createdMs);
+  const late = (at) => at < createdMs - 60 * 1000;
+  if (num(f[2]) && num(f[3])) {
+    const at = new Date(c.getFullYear(), Number(f[3]) - 1, Number(f[2]), h, mi).getTime();
+    return late(at) ? new Date(c.getFullYear() + 1, Number(f[3]) - 1, Number(f[2]), h, mi).getTime() : at;
+  }
+  if (f[2] !== '*' || f[3] !== '*') return createdMs + DAY_MS;
+  const at = new Date(c.getFullYear(), c.getMonth(), c.getDate(), h, mi).getTime();
+  return late(at) ? new Date(c.getFullYear(), c.getMonth(), c.getDate() + 1, h, mi).getTime() : at;
 }
 
 // Crons still pending at `now` (see the grace above).
 function pendingCrons(crons, now) {
   return Object.values(crons || {}).filter(c => c.recurring
     ? c.createdAt + CRON_RECURRING_TTL_MS > now
-    : Number.isFinite(c.at) && c.at + CRON_ONESHOT_GRACE_MS > now).length;
+    : (Number.isFinite(c.at) ? c.at : c.createdAt + DAY_MS) + CRON_ONESHOT_GRACE_MS > now).length;
 }
 
 // The ScheduleWakeup result says "(in Ns)"; the wakeup is that many seconds after the result record.

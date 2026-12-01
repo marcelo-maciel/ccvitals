@@ -48,6 +48,22 @@ test('two one-shots count 2, each fire takes one off, none left is 0', () => {
   assert.strictEqual(parseTranscript(p, 'seq', claudeDir).cronCount, 0);
 });
 
+test('a one-shot pinning only minute and hour counts until it fires', () => {
+  const at = now + 2 * H;
+  const d = new Date(at);
+  const cron = `${d.getMinutes()} ${d.getHours()} * * *`;
+  const p = file();
+  fs.writeFileSync(p, use('toolu_a', 'CronCreate', { cron, recurring: false }, iso(now - 9000)) + result('toolu_a', created('1234abcd', cron), iso(now - 9000)));
+  assert.strictEqual(parseTranscript(p, 'hm', claudeDir).cronCount, 1);
+  fs.appendFileSync(p, fire('1234abcd', iso(now)));
+  assert.strictEqual(parseTranscript(p, 'hm', claudeDir).cronCount, 0);
+});
+
+test('a one-shot with an expression it cannot pin still counts', () => {
+  assert.strictEqual(parse(use('toolu_a', 'CronCreate', { cron: '*/5 9 * * 1', recurring: false }, iso(now - 9000))
+    + result('toolu_a', created('5678abcd', '*/5 9 * * 1'), iso(now - 9000))).cronCount, 1);
+});
+
 test('CronDelete removes it', () => {
   assert.strictEqual(parse(oneShot('toolu_a', 'aaaa1111', now + H, iso(now - 9000))
     + use('toolu_d', 'CronDelete', { id: 'aaaa1111' }, iso(now - 5000)) + result('toolu_d', 'Cancelled job aaaa1111.', iso(now - 5000))).cronCount, 0);
