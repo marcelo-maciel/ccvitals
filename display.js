@@ -277,6 +277,13 @@ function buildWakeupStr(wakeupAt, now) {
   return `${C.warn}⏰ ${hh}:${mm}${C.reset}`;
 }
 
+// Pending session crons (CronCreate): the clock alone for one, with the count for more; gone at zero.
+// They also fire only while this session stays open.
+function buildCronStr(count) {
+  if (!Number.isInteger(count) || count < 1) return '';
+  return `${C.warn}🕐${count > 1 ? ' ' + count : ''}${C.reset}`;
+}
+
 function buildTodoStr(lastTodos) {
   if (!Array.isArray(lastTodos) || lastTodos.length === 0) return '';
   const total = lastTodos.length;
@@ -297,5 +304,5 @@ function buildLine2(p) {
 module.exports = {
   buildContextBar, buildRateLimitsStr,
   buildAgentLines, buildEffortStr, buildLine1, buildLine2,
-  buildCacheStr, buildTodoStr, buildAddedDirsStr, buildWakeupStr,
+  buildCacheStr, buildTodoStr, buildAddedDirsStr, buildWakeupStr, buildCronStr,
 };

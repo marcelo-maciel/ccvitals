@@ -12,7 +12,7 @@ const { parseTranscript } = require('./transcript');
 const {
   buildContextBar, buildRateLimitsStr,
   buildAgentLines, buildEffortStr, buildLine1, buildLine2,
-  buildCacheStr, buildTodoStr, buildWakeupStr,
+  buildCacheStr, buildTodoStr, buildWakeupStr, buildCronStr,
 } = require('./display');
 const { readSettings, resolveDefaultEffort, trackRateLimitSnapshot, readCompactCount, writeBridgeFile, lookupTask, readCacheAlarmConfig, isCacheAlarmDue, claimCacheAlarm, playSound } = require('./io');
 const { checkClaudeUpdate, formatUpdateStr, isNewer } = require('./update');
@@ -128,14 +128,14 @@ async function main(data) {
   const agentLines = buildAgentLines(t.agentMap, effort, model);
   if (agentLines) process.stdout.write(agentLines + '\n');
 
-  // The wakeup opens the last line, next to Claude Code's own footer (background shells), so a pending
-  // one says the session must stay open.
-  const wakeupStr = buildWakeupStr(t.wakeupAt, Date.now());
+  // The wakeup and the crons open the last line, next to Claude Code's own footer (background shells),
+  // so a pending one says the session must stay open.
+  const schedStr = [buildWakeupStr(t.wakeupAt, Date.now()), buildCronStr(t.cronCount)].filter(Boolean).join(' ');
   if (t.lastUserMessage) {
     const display = t.lastUserMessage.length > 100 ? safeSlice(t.lastUserMessage, 97) + '...' : t.lastUserMessage;
-    process.stdout.write(`${wakeupStr ? wakeupStr + ' ' : ''}\ud83d\udcac ${display}\n`);
-  } else if (wakeupStr) {
-    process.stdout.write(wakeupStr + '\n');
+    process.stdout.write(`${schedStr ? schedStr + ' ' : ''}\ud83d\udcac ${display}\n`);
+  } else if (schedStr) {
+    process.stdout.write(schedStr + '\n');
   }
 
   const elapsed = Date.now() - tickStart;

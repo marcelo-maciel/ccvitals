@@ -7,12 +7,42 @@ const { atomicWrite, logError, redact, AGENT_ZOMBIE_SECS, EFFORT_CONFIG } = requ
 // Bump when the persisted state shape or parsing rules change — old caches are
 // discarded and the transcript fully reparsed (incremental reads would otherwise
 // never re-scan bytes consumed under the old rules).
-const CACHE_SCHEMA = 3;
+const CACHE_SCHEMA = 4;
+
+// Session crons (CronCreate) die with the Claude Code process and leave no record when it exits, so a
+// resumed transcript would keep showing them. ponytail: a one-shot counts until its pinned time plus
+// this grace (it fires late only while the session is busy); a recurring one until CC's 30-day expiry.
+// Upgrade path: drop them on a process change once the statusline can tell which pid created them.
+const CRON_ONESHOT_GRACE_MS = 60 * 60 * 1000;
+const CRON_RECURRING_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function resultText(content) {
+  return typeof content === 'string' ? content
+    : Array.isArray(content) ? content.filter(c => c?.type === 'text').map(c => c.text).join(' ') : '';
+}
+
+// A one-shot cron pins minute, hour, day and month ("12 14 1 12 *"), in local time; the next match
+// after its creation is the fire time. Anything else (a recurring or unpinned expression) gives null.
+function oneShotAt(cron, createdMs) {
+  const f = typeof cron === 'string' ? cron.trim().split(/\s+/) : [];
+  if (f.length !== 5 || !f.slice(0, 4).every(x => /^\d+$/.test(x))) return null;
+  const [mi, h, d, mo] = f.map(Number);
+  const year = new Date(createdMs).getFullYear();
+  let at = new Date(year, mo - 1, d, h, mi).getTime();
+  if (at < createdMs - 60 * 1000) at = new Date(year + 1, mo - 1, d, h, mi).getTime();
+  return at;
+}
+
+// Crons still pending at `now` (see the grace above).
+function pendingCrons(crons, now) {
+  return Object.values(crons || {}).filter(c => c.recurring
+    ? c.createdAt + CRON_RECURRING_TTL_MS > now
+    : Number.isFinite(c.at) && c.at + CRON_ONESHOT_GRACE_MS > now).length;
+}
 
 // The ScheduleWakeup result says "(in Ns)"; the wakeup is that many seconds after the result record.
 function wakeupFromResult(content, timestamp) {
-  const text = typeof content === 'string' ? content
-    : Array.isArray(content) ? content.filter(c => c?.type === 'text').map(c => c.text).join(' ') : '';
+  const text = resultText(content);
   const m = text.match(/\(in (\d+)s\)/);
   const base = timestamp ? new Date(timestamp).getTime() : NaN;
   return m && Number.isFinite(base) ? base + Number(m[1]) * 1000 : null;
@@ -47,7 +77,7 @@ function parseTranscript(transcriptPath, sessionId, claudeDir) {
     firstTimestamp: null, agentMap: new Map(),
     lastApiTimestamp: null, lastEffort: '', lastTodos: null, ccVersion: '',
     lastCompactBoundaryTs: null, compactSummaryTokens: 0, sessionBaselineTokens: 0,
-    wakeupAt: null,
+    wakeupAt: null, cronCount: 0,
   };
   if (!transcriptPath || !fs.existsSync(transcriptPath)) return empty;
 
@@ -81,6 +111,10 @@ function parseTranscript(transcriptPath, sessionId, claudeDir) {
   // later incremental read.
   let wakeupAt = null;
   const wakeupUses = new Map();
+  // Session crons (CronCreate), by job id: { recurring, createdAt, at }. Removed by CronDelete or, for a
+  // one-shot, by the scheduled_task_fire record carrying its taskId. Uses wait for their result.
+  let crons = {};
+  const cronUses = new Map();
   const agentMap = new Map();
   const completedAgents = new Set();
   const stateCachePath = sessionId
@@ -131,6 +165,8 @@ function parseTranscript(transcriptPath, sessionId, claudeDir) {
           sessionBaselineTokens = s.sessionBaselineTokens || 0;
           wakeupAt = Number.isFinite(s.wakeupAt) ? s.wakeupAt : null;
           for (const [id, stop] of (s.wakeupUseEntries || [])) wakeupUses.set(id, stop);
+          crons = (s.crons && typeof s.crons === 'object') ? s.crons : {};
+          for (const [id, u] of (s.cronUseEntries || [])) cronUses.set(id, u);
           for (const [id, data] of (s.agentMapEntries || [])) agentMap.set(id, data);
           for (const id of (s.completedAgentsList || [])) completedAgents.add(id);
         }
@@ -189,6 +225,16 @@ function parseTranscript(transcriptPath, sessionId, claudeDir) {
                 if (stop && !c.is_error) wakeupAt = null;
                 else if (!stop) wakeupAt = wakeupFromResult(c.content, msg.timestamp) ?? wakeupAt;
               }
+              if (c.type === 'tool_result' && cronUses.has(c.tool_use_id)) {
+                const u = cronUses.get(c.tool_use_id);
+                cronUses.delete(c.tool_use_id);
+                if (!c.is_error && u.del) delete crons[u.del];
+                const id = !c.is_error && !u.del && resultText(c.content).match(/\b(?:task|job) ([0-9a-f]{6,})\b/);
+                if (id) {
+                  const createdAt = msg.timestamp ? new Date(msg.timestamp).getTime() : Date.now();
+                  crons[id[1]] = { recurring: u.recurring, createdAt, at: u.recurring ? null : oneShotAt(u.cron, createdAt) };
+                }
+              }
             }
           }
           // Session effort: last /effort record (typed args or picker confirmation stdout) wins.
@@ -209,7 +255,12 @@ function parseTranscript(transcriptPath, sessionId, claudeDir) {
             }
           }
         }
-        if (msg.type === 'system' && msg.subtype === 'scheduled_task_fire') wakeupAt = null;
+        // A fire of one of our crons is not the wakeup's: a one-shot leaves, a recurring one stays.
+        if (msg.type === 'system' && msg.subtype === 'scheduled_task_fire') {
+          const cron = msg.taskId && crons[msg.taskId];
+          if (!cron) wakeupAt = null;
+          else if (!cron.recurring) delete crons[msg.taskId];
+        }
         // CC marks compaction boundaries via multiple flags across versions.
         // OR them so a schema tweak on one side doesn't silently zero the counter.
         const isCompactBoundary =
@@ -255,6 +306,8 @@ function parseTranscript(transcriptPath, sessionId, claudeDir) {
                 startTime: msg.timestamp || null,
               });
               if (c.name === 'ScheduleWakeup') wakeupUses.set(c.id, c.input?.stop === true);
+              if (c.name === 'CronCreate') cronUses.set(c.id, { recurring: c.input?.recurring !== false, cron: c.input?.cron || '' });
+              if (c.name === 'CronDelete' && c.input?.id) cronUses.set(c.id, { del: String(c.input.id) });
               // Latest TodoWrite wins — transcript order == chronological.
               // Redact content/activeForm here so a secret pasted into a todo never
               // persists raw to the state cache on disk (or renders raw in the bar).
@@ -309,6 +362,7 @@ function parseTranscript(transcriptPath, sessionId, claudeDir) {
             lastTodos, ccVersion,
             lastCompactBoundaryTs, compactSummaryTokens, sessionBaselineTokens,
             wakeupAt, wakeupUseEntries: [...wakeupUses.entries()],
+            crons, cronUseEntries: [...cronUses.entries()],
             agentMapEntries: [...agentMap.entries()],
             completedAgentsList: [...completedAgents],
           },
@@ -325,7 +379,7 @@ function parseTranscript(transcriptPath, sessionId, claudeDir) {
     lastUsage, lastUserMessage, firstTimestamp, agentMap,
     lastApiTimestamp, lastEffort, lastTodos, ccVersion,
     lastCompactBoundaryTs, compactSummaryTokens, sessionBaselineTokens,
-    wakeupAt,
+    wakeupAt, cronCount: pendingCrons(crons, Date.now()),
   };
 }
 

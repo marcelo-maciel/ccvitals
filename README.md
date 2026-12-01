@@ -14,7 +14,7 @@ Fields are separated by a single space, no pipes, so both lines fit narrow termi
 
 **Line 2**: context bar (% used) · prompt-cache countdown · rate limits with burn-rate delta · compact count · todo progress.
 
-Plus optional extra lines: live subagents (spinner, model · effort, elapsed, slow/stuck warnings) and the last user message echoed back (with secret redaction), opened by `⏰ HH:MM` while a session wakeup (`ScheduleWakeup`) is pending, so you know the session must stay open.
+Plus optional extra lines: live subagents (spinner, model · effort, elapsed, slow/stuck warnings) and the last user message echoed back (with secret redaction), opened by `⏰ HH:MM` while a session wakeup (`ScheduleWakeup`) is pending and by `🕐` (`🕐 N` for more than one) while session crons (`CronCreate`) are pending, so you know the session must stay open.
 
 ## Differentiators
 
