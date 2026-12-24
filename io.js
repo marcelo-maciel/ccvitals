@@ -97,94 +97,114 @@ function resolveDefaultEffort(settings, modelId) {
 // every session's reading and aggregate MAX(used_percentage) across the snapshots
 // whose resets_at matches the most-recent observation — converging all terminals
 // onto the same number that actually matches the account-wide quota.
-// ponytail: a drop under 5 points reads as out-of-order responses, not a reset; the 2h window covers it.
+const RATE_WINDOWS = ['five_hour', 'seven_day'];
+// 7 days = the longest window. Shorter, and an open idle session would be pruned and
+// re-added as a fresh observation, bringing its pre-reset pct back.
+const SNAPSHOT_TTL_MS = 7 * 24 * 3600000;
+const RECENT_MS = 2 * 3600000; // ponytail: convergence window; an undetected reset auto-corrects in <=2h
+const FALLBACK_MAX_AGE_MS = 24 * 3600000;
+// ponytail: under 5 points reads as out-of-order responses, not a reset; the 2h window covers it.
 const QUOTA_RESET_DROP_PTS = 5;
+
+const hasReading = (w) => !!w && Number.isFinite(w.used_percentage) && !!w.resets_at;
+const sameReading = (a, b) => (a?.used_percentage ?? null) === (b?.used_percentage ?? null)
+  && (a?.resets_at ?? null) === (b?.resets_at ?? null);
+
+function readSnapshots(file) {
+  let raw;
+  // Only a missing file means "no snapshots": treating a locked one as empty would erase the peers.
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return { sessions: {} }; throw e; }
+  try { const cache = JSON.parse(raw); return cache?.sessions ? cache : { sessions: {} }; } catch { return { sessions: {} }; }
+}
+
+// One window of this session's snapshot. `low` is the lowest pct the session reported in
+// the window: a reading at or above it may be a repeat from another terminal on the same id.
+function windowSnapshot(reading, before) {
+  if (!reading) return null;
+  const { used_percentage, resets_at } = reading;
+  if (!hasReading(reading)) return { used_percentage, resets_at };
+  const continues = before && !before.stale && before.resets_at === resets_at && Number.isFinite(before.low);
+  return { used_percentage, resets_at, low: continues ? Math.min(before.low, used_percentage) : used_percentage };
+}
+
+// Usage only grows inside a window, so a reading this session never reported that lands
+// well below its peers under the same resets_at means the quota was reset. The earlier
+// readings are flagged stale: an idle session repeats its own, which keeps the flag.
+function markQuotaReset(sessions, mine, prev, window) {
+  const current = mine[window];
+  if (!hasReading(current)) return;
+  const before = prev?.[window];
+  const known = before && !before.stale && before.resets_at === current.resets_at;
+  if (known && current.used_percentage >= (before.low ?? before.used_percentage)) return;
+  const earlier = [prev, ...Object.values(sessions)].filter(s => s && s !== mine
+    && (s.account ?? null) === (mine.account ?? null)
+    && s.seven_day?.resets_at === mine.seven_day?.resets_at
+    && hasReading(s[window]) && !s[window].stale && s[window].resets_at === current.resets_at);
+  const peak = Math.max(...earlier.map(s => s[window].used_percentage));
+  if (peak - current.used_percentage < QUOTA_RESET_DROP_PTS) return;
+  for (const s of earlier) s[window].stale = true;
+}
+
+function recordSnapshot(cache, sessionId, rateLimits, quotaKey, now) {
+  const prev = cache.sessions[sessionId];
+  if (prev && RATE_WINDOWS.every(w => sameReading(prev[w], rateLimits[w]))) {
+    // Same reading under another login is still the same old observation.
+    cache.sessions[sessionId] = { ...prev, account: quotaKey };
+  } else {
+    const mine = { observed_at: now, account: quotaKey };
+    for (const w of RATE_WINDOWS) mine[w] = windowSnapshot(rateLimits[w], prev?.[w]);
+    cache.sessions[sessionId] = mine;
+    for (const w of RATE_WINDOWS) markQuotaReset(cache.sessions, mine, prev, w);
+  }
+  for (const [id, s] of Object.entries(cache.sessions)) {
+    if (!s.observed_at || now - s.observed_at > SNAPSHOT_TTL_MS) delete cache.sessions[id];
+  }
+}
+
+// Pick the live window (max future resets_at — isolates week-turnover, old-window
+// snapshots carry a different resets_at and never leak in), then take MAX used_percentage
+// among snapshots observed in the last 2h. The 2h window also drops pre-reset peaks when
+// the reset itself went unnoticed (pct drops, resets_at stays). When nothing is recent,
+// fall back to the freshest snapshot — avoids under-reporting from an idle session still
+// carrying a stale-low pct.
+function aggregateWindow(peers, window, now) {
+  const nowSec = Math.floor(now / 1000);
+  const live = peers.filter(s => hasReading(s[window]) && !s[window].stale && s[window].resets_at >= nowSec);
+  if (!live.length) return null;
+  const resets_at = Math.max(...live.map(s => s[window].resets_at));
+  const current = live.filter(s => s[window].resets_at === resets_at);
+  const recent = current.filter(s => now - (s.observed_at || 0) <= RECENT_MS);
+  if (recent.length) return { used_percentage: Math.max(...recent.map(s => s[window].used_percentage)), resets_at };
+  const freshest = current.reduce((x, y) => ((y.observed_at || 0) > (x.observed_at || 0) ? y : x));
+  if (now - (freshest.observed_at || 0) > FALLBACK_MAX_AGE_MS) return null;
+  return { used_percentage: freshest[window].used_percentage, resets_at };
+}
+
 function trackRateLimitSnapshot(rateLimits, sessionId, quotaKey, claudeDir) {
   if (!rateLimits || !sessionId) return null;
   const file = path.join(claudeDir, 'cache', 'rate-limit-snapshots.json');
-  const read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; } };
   try {
-    let cache = read();
-    if (!cache.sessions) cache.sessions = {};
     const now = Date.now();
-    // 7 days = the longest window. Shorter, and an open idle session would be pruned and
-    // re-added as a fresh observation, bringing its pre-reset pct back.
-    const ttl = 7 * 24 * 3600000;
-    const resetKey = (window, resetsAt) => `${quotaKey}|${window}|${resetsAt}`;
-    const mine = {
-      observed_at: now,
-      account: quotaKey,
-      five_hour: rateLimits.five_hour
-        ? { used_percentage: rateLimits.five_hour.used_percentage, resets_at: rateLimits.five_hour.resets_at }
-        : null,
-      seven_day: rateLimits.seven_day
-        ? { used_percentage: rateLimits.seven_day.used_percentage, resets_at: rateLimits.seven_day.resets_at }
-        : null,
-    };
+    let cache = readSnapshots(file);
     const prev = cache.sessions[sessionId];
-    const same = prev && JSON.stringify({ ...prev, observed_at: 0 }) === JSON.stringify({ ...mine, observed_at: 0 });
-    if (!same) {
-      cache = read(); // re-read antes do write; janela TOCTOU residual auto-corrige (cada sessão regrava)
-      if (!cache.sessions) cache.sessions = {};
-      cache.sessions[sessionId] = mine;
-      // Usage only grows inside a window, so the same session dropping under the same
-      // resets_at means the quota was reset: older readings stop counting from here on.
-      cache.resets = cache.resets || {};
-      for (const key of Object.keys(cache.resets)) {
-        if (Number(key.split('|').pop()) * 1000 < now) delete cache.resets[key];
-      }
-      for (const window of ['five_hour', 'seven_day']) {
-        const before = prev?.account === mine.account ? prev?.[window] : null;
-        const after = mine[window];
-        if (!before || !after || before.resets_at !== after.resets_at) continue;
-        if (before.used_percentage - after.used_percentage >= QUOTA_RESET_DROP_PTS) {
-          cache.resets[resetKey(window, after.resets_at)] = now;
-        }
-      }
-      for (const [id, s] of Object.entries(cache.sessions)) {
-        if (!s.observed_at || now - s.observed_at > ttl) delete cache.sessions[id];
-      }
-      atomicWrite(file, JSON.stringify(cache));
+    const unchanged = prev && (prev.account ?? null) === (quotaKey ?? null)
+      && RATE_WINDOWS.every(w => sameReading(prev[w], rateLimits[w]));
+    if (!unchanged) {
+      cache = readSnapshots(file); // re-read antes do write; janela TOCTOU residual auto-corrige (cada sessão regrava)
+      recordSnapshot(cache, sessionId, rateLimits, quotaKey, now);
+      // A failed write must not cost the aggregate, which is already in memory.
+      try { atomicWrite(file, JSON.stringify(cache)); } catch (e) { logError('rl-snapshot-write', e); }
     }
-    // Aggregate: pick the live window (max future resets_at — isolates week-turnover,
-    // old-window snapshots carry a different resets_at and never leak in), then take
-    // MAX used_percentage among snapshots observed in the last 2h and after the last quota
-    // reset detected above. The 2h window also drops pre-reset peaks when no session saw the
-    // drop itself (pct drops, resets_at stays). When nothing is recent, fall back to the freshest
-    // snapshot — avoids under-reporting from an idle session still carrying a stale-low pct.
-    const RECENT_MS = 2 * 3600000; // ponytail: convergence window; an undetected reset auto-corrects in <=2h instead of the TTL
     // Quota is per account+org: after a login switch the previous account's snapshots
     // (often a later resets_at and a higher pct) would otherwise win both picks below.
     // quotaKey alone can't tell CLAUDE_CODE_OAUTH_TOKEN sessions from /login ones (same
     // ~/.claude.json, different quota), so a live 7d resets_at fingerprints the actual quota.
     // ponytail: two accounts sharing a 7d reset (600s granularity) still merge; upgrade = token hash from CC.
-    const nowSec = Math.floor(now / 1000);
-    const myWeek = mine.seven_day?.resets_at;
-    const fingerprint = myWeek && myWeek >= nowSec ? myWeek : null;
+    const myWeek = rateLimits.seven_day?.resets_at;
+    const fingerprint = myWeek && myWeek >= Math.floor(now / 1000) ? myWeek : null;
     const peers = Object.values(cache.sessions).filter(s => (s.account ?? null) === (quotaKey ?? null)
       && (fingerprint == null || s.seven_day?.resets_at === fingerprint));
-    const agg = (window) => {
-      let bestReset = 0;
-      for (const s of peers) {
-        const w = s[window];
-        if (!w || w.used_percentage == null || !w.resets_at) continue;
-        if (w.resets_at >= nowSec && w.resets_at > bestReset) bestReset = w.resets_at;
-      }
-      if (!bestReset) return null;
-      const resetAt = cache.resets?.[resetKey(window, bestReset)] || 0;
-      let recentPct = null, freshPct = null, freshAt = 0;
-      for (const s of peers) {
-        const w = s[window];
-        if (!w || w.used_percentage == null || w.resets_at !== bestReset) continue;
-        const obs = s.observed_at || 0;
-        if (obs < resetAt) continue;
-        if (now - obs <= RECENT_MS && (recentPct == null || w.used_percentage > recentPct)) recentPct = w.used_percentage;
-        if (obs > freshAt) { freshAt = obs; freshPct = w.used_percentage; }
-      }
-      const pct = recentPct != null ? recentPct : freshPct;
-      return pct != null ? { used_percentage: pct, resets_at: bestReset } : null;
-    };
-    return { five_hour: agg('five_hour'), seven_day: agg('seven_day') };
+    return { five_hour: aggregateWindow(peers, 'five_hour', now), seven_day: aggregateWindow(peers, 'seven_day', now) };
   } catch (e) { logError('rl-snapshot', e); return null; }
 }
 

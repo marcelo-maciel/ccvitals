@@ -66,11 +66,62 @@ test('oscilação pequena não é reset: MAX das recentes continua', () => {
   assert.strictEqual(out.seven_day.used_percentage, 50);
 });
 
+test('reset visto por sessão nova: primeira leitura bem abaixo das outras', () => {
+  const dir = seed({ fechada: snap(40 * 60 * S, 98, R) });
+  assert.strictEqual(trackRateLimitSnapshot(mine(1, R), 'nova', ACC, dir).seven_day.used_percentage, 1);
+});
+
+test('mesma sessão em dois terminais: leitura repetida não é reset', () => {
+  const dir = seed({ outra: snap(10 * 60 * S, 60, R) });
+  trackRateLimitSnapshot(mine(58, R), 'dupla', ACC, dir);
+  trackRateLimitSnapshot(mine(70, R), 'dupla', ACC, dir);
+  trackRateLimitSnapshot(mine(72, R), 'outra', ACC, dir);
+  const out = trackRateLimitSnapshot(mine(58, R), 'dupla', ACC, dir);
+  assert.strictEqual(out.seven_day.used_percentage, 72, 'o terminal parado repete 58, que a sessão já tinha dito');
+});
+
+test('leitura sem percentual ou sem resets_at não é reset', () => {
+  const dir = seed({ outra: snap(10 * 60 * S, 50, R), 'sess-me': snap(5 * 60 * S, 50, R) });
+  assert.strictEqual(trackRateLimitSnapshot(mine(null, R), 'sess-me', ACC, dir).seven_day.used_percentage, 50);
+  const semPct = { five_hour: null, seven_day: { used_percentage: null, resets_at: R } };
+  assert.strictEqual(trackRateLimitSnapshot(semPct, 'sess-me', ACC, dir).seven_day.used_percentage, 50);
+  const semReset = { five_hour: null, seven_day: { used_percentage: 3 } };
+  assert.strictEqual(trackRateLimitSnapshot(semReset, 'sess-me', ACC, dir).seven_day.used_percentage, 50);
+});
+
+test('reset da janela de 5h em uma cota não descarta a outra cota da mesma conta', () => {
+  const F = nowSec + 3600;
+  const dir = seed({ login: snap(10 * 60 * S, 30, R, 80, F), token: snap(10 * 60 * S, 30, R + 600, 80, F) });
+  assert.strictEqual(trackRateLimitSnapshot(mine(30, R + 600, 2, F), 'token', ACC, dir).five_hour.used_percentage, 2);
+  assert.strictEqual(trackRateLimitSnapshot(mine(30, R, 80, F), 'login', ACC, dir).five_hour.used_percentage, 80);
+});
+
+test('trocar de conta e voltar não renova a leitura antiga de uma sessão ociosa', () => {
+  const dir = seed({ ociosa: snap(3 * H, 98, R), ativa: snap(5 * 60 * S, 1, R) });
+  trackRateLimitSnapshot(mine(98, R), 'ociosa', 'acct-B:org-2', dir);
+  assert.strictEqual(trackRateLimitSnapshot(mine(98, R), 'ociosa', ACC, dir).seven_day.used_percentage, 1);
+});
+
+test('fallback não mostra leitura com mais de 24h', () => {
+  const dir = seed({ antiga: snap(5 * 24 * H, 10, R) });
+  assert.strictEqual(trackRateLimitSnapshot(mine(2, R_PAST), 'sess-me', ACC, dir).seven_day, null);
+});
+
+test('falha ao gravar o cache: a agregação em memória continua valendo', () => {
+  const dir = seed({ outra: snap(10 * 60 * S, 30, R) });
+  const rename = fs.renameSync;
+  fs.renameSync = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
+  try {
+    assert.strictEqual(trackRateLimitSnapshot(mine(28, R), 'sess-me', ACC, dir).seven_day.used_percentage, 30);
+  } finally { fs.renameSync = rename; }
+});
+
 test('sessões paralelas: MAX na janela de 2h (convergência preservada)', () => {
   const dir = seed({
     a: snap(30 * 60 * S, 10, R),   // 30min
     b: snap(10 * 60 * S, 30, R),   // 10min — real account-wide
     idle: snap(5 * 60 * S, 5, R),  // ociosa carregando pct stale-low, recente
+    'sess-me': snap(40 * 60 * S, 21, R),
   });
   const out = trackRateLimitSnapshot(mine(22, R), 'sess-me', ACC, dir);
   assert.strictEqual(out.seven_day.used_percentage, 30, 'MAX das recentes, stale-low não derruba');
@@ -164,7 +215,7 @@ test('sem conta OAuth (quotaKey null): agrega entre sessões sem conta', () => {
   const legacy = snap(10 * 60 * S, 30, R);
   delete legacy.account;
   const dir = seed({ legacy, acc: snap(5 * 60 * S, 80, R) });
-  const out = trackRateLimitSnapshot(mine(12, R), 'sess-me', null, dir);
+  const out = trackRateLimitSnapshot(mine(27, R), 'sess-me', null, dir);
   assert.strictEqual(out.seven_day.used_percentage, 30, 'MAX entre legado e própria; 80 da conta ACC fora');
 });
 
