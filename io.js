@@ -97,6 +97,8 @@ function resolveDefaultEffort(settings, modelId) {
 // every session's reading and aggregate MAX(used_percentage) across the snapshots
 // whose resets_at matches the most-recent observation — converging all terminals
 // onto the same number that actually matches the account-wide quota.
+// ponytail: a drop under 5 points reads as out-of-order responses, not a reset; the 2h window covers it.
+const QUOTA_RESET_DROP_PTS = 5;
 function trackRateLimitSnapshot(rateLimits, sessionId, quotaKey, claudeDir) {
   if (!rateLimits || !sessionId) return null;
   const file = path.join(claudeDir, 'cache', 'rate-limit-snapshots.json');
@@ -105,7 +107,10 @@ function trackRateLimitSnapshot(rateLimits, sessionId, quotaKey, claudeDir) {
     let cache = read();
     if (!cache.sessions) cache.sessions = {};
     const now = Date.now();
-    const ttl = 24 * 3600000; // drop snapshots older than 24h
+    // 7 days = the longest window. Shorter, and an open idle session would be pruned and
+    // re-added as a fresh observation, bringing its pre-reset pct back.
+    const ttl = 7 * 24 * 3600000;
+    const resetKey = (window, resetsAt) => `${quotaKey}|${window}|${resetsAt}`;
     const mine = {
       observed_at: now,
       account: quotaKey,
@@ -122,6 +127,20 @@ function trackRateLimitSnapshot(rateLimits, sessionId, quotaKey, claudeDir) {
       cache = read(); // re-read antes do write; janela TOCTOU residual auto-corrige (cada sessão regrava)
       if (!cache.sessions) cache.sessions = {};
       cache.sessions[sessionId] = mine;
+      // Usage only grows inside a window, so the same session dropping under the same
+      // resets_at means the quota was reset: older readings stop counting from here on.
+      cache.resets = cache.resets || {};
+      for (const key of Object.keys(cache.resets)) {
+        if (Number(key.split('|').pop()) * 1000 < now) delete cache.resets[key];
+      }
+      for (const window of ['five_hour', 'seven_day']) {
+        const before = prev?.account === mine.account ? prev?.[window] : null;
+        const after = mine[window];
+        if (!before || !after || before.resets_at !== after.resets_at) continue;
+        if (before.used_percentage - after.used_percentage >= QUOTA_RESET_DROP_PTS) {
+          cache.resets[resetKey(window, after.resets_at)] = now;
+        }
+      }
       for (const [id, s] of Object.entries(cache.sessions)) {
         if (!s.observed_at || now - s.observed_at > ttl) delete cache.sessions[id];
       }
@@ -129,11 +148,11 @@ function trackRateLimitSnapshot(rateLimits, sessionId, quotaKey, claudeDir) {
     }
     // Aggregate: pick the live window (max future resets_at — isolates week-turnover,
     // old-window snapshots carry a different resets_at and never leak in), then take
-    // MAX used_percentage among snapshots observed in the last 2h. The 2h window drops
-    // pre-reset peaks after an admin balance reset (pct drops, resets_at stays) so they
-    // stop poisoning the number via MAX. When nothing is recent, fall back to the freshest
+    // MAX used_percentage among snapshots observed in the last 2h and after the last quota
+    // reset detected above. The 2h window also drops pre-reset peaks when no session saw the
+    // drop itself (pct drops, resets_at stays). When nothing is recent, fall back to the freshest
     // snapshot — avoids under-reporting from an idle session still carrying a stale-low pct.
-    const RECENT_MS = 2 * 3600000; // ponytail: convergence window; admin reset auto-corrects in <=2h instead of the 24h TTL
+    const RECENT_MS = 2 * 3600000; // ponytail: convergence window; an undetected reset auto-corrects in <=2h instead of the TTL
     // Quota is per account+org: after a login switch the previous account's snapshots
     // (often a later resets_at and a higher pct) would otherwise win both picks below.
     // quotaKey alone can't tell CLAUDE_CODE_OAUTH_TOKEN sessions from /login ones (same
@@ -152,11 +171,13 @@ function trackRateLimitSnapshot(rateLimits, sessionId, quotaKey, claudeDir) {
         if (w.resets_at >= nowSec && w.resets_at > bestReset) bestReset = w.resets_at;
       }
       if (!bestReset) return null;
+      const resetAt = cache.resets?.[resetKey(window, bestReset)] || 0;
       let recentPct = null, freshPct = null, freshAt = 0;
       for (const s of peers) {
         const w = s[window];
         if (!w || w.used_percentage == null || w.resets_at !== bestReset) continue;
         const obs = s.observed_at || 0;
+        if (obs < resetAt) continue;
         if (now - obs <= RECENT_MS && (recentPct == null || w.used_percentage > recentPct)) recentPct = w.used_percentage;
         if (obs > freshAt) { freshAt = obs; freshPct = w.used_percentage; }
       }

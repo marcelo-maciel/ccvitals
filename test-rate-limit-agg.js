@@ -1,7 +1,7 @@
 'use strict';
 // Testa a agregação cross-sessão do rate-limit (io.js trackRateLimitSnapshot):
 // MAX na janela de 2h, fallback pro mais fresco, isolamento por resets_at (virada de semana),
-// e imunidade a reset administrativo (pct cai, resets_at intacto).
+// e imunidade a reset da cota (pct cai, resets_at intacto).
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -46,6 +46,24 @@ test('reset administrativo: pico pré-reset (>2h) sai fora, mostra valor atual',
   const out = trackRateLimitSnapshot(mine(7, R, 22, nowSec + 3600), 'sess-fresh', ACC, dir);
   assert.strictEqual(out.seven_day.used_percentage, 7, 'deve ignorar 51/46 velhos e mostrar 7');
   assert.strictEqual(out.seven_day.resets_at, R);
+});
+
+test('reset com sessões recentes: a queda na própria sessão descarta os picos de antes', () => {
+  const dir = seed({ outra: snap(40 * 60 * S, 98, R), 'sess-me': snap(30 * 60 * S, 98, R) });
+  const out = trackRateLimitSnapshot(mine(1, R), 'sess-me', ACC, dir);
+  assert.strictEqual(out.seven_day.used_percentage, 1, '98 de 40min atrás é de antes do reset');
+  // sessão ociosa repete a leitura antiga a cada render e não pode trazê-la de volta
+  const ociosa = trackRateLimitSnapshot(mine(98, R), 'outra', ACC, dir);
+  assert.strictEqual(ociosa.seven_day.used_percentage, 1, 'ociosa também mostra o valor novo');
+  // depois do reset o MAX entre sessões continua valendo
+  trackRateLimitSnapshot(mine(6, R), 'sess-nova', ACC, dir);
+  assert.strictEqual(trackRateLimitSnapshot(mine(1, R), 'sess-me', ACC, dir).seven_day.used_percentage, 6);
+});
+
+test('oscilação pequena não é reset: MAX das recentes continua', () => {
+  const dir = seed({ outra: snap(10 * 60 * S, 50, R), 'sess-me': snap(5 * 60 * S, 50, R) });
+  const out = trackRateLimitSnapshot(mine(48, R), 'sess-me', ACC, dir);
+  assert.strictEqual(out.seven_day.used_percentage, 50);
 });
 
 test('sessões paralelas: MAX na janela de 2h (convergência preservada)', () => {
@@ -150,9 +168,9 @@ test('sem conta OAuth (quotaKey null): agrega entre sessões sem conta', () => {
   assert.strictEqual(out.seven_day.used_percentage, 30, 'MAX entre legado e própria; 80 da conta ACC fora');
 });
 
-test('TTL 24h: snapshot de 25h é podado, de 23h fica', () => {
-  const dir = seed({ old25h: snap(25 * H, 50, R), old23h: snap(23 * H, 40, R) });
+test('TTL 7 dias: snapshot de 8 dias é podado, de 6 dias fica', () => {
+  const dir = seed({ old8d: snap(8 * 24 * H, 50, R), old6d: snap(6 * 24 * H, 40, R) });
   trackRateLimitSnapshot(mine(5, R), 'sess-me', ACC, dir);
   const kept = JSON.parse(fs.readFileSync(path.join(dir, 'cache', 'rate-limit-snapshots.json'), 'utf8')).sessions;
-  assert.deepStrictEqual(Object.keys(kept).sort(), ['old23h', 'sess-me']);
+  assert.deepStrictEqual(Object.keys(kept).sort(), ['old6d', 'sess-me']);
 });
